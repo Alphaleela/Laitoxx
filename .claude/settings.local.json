@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "WebFetch(domain:eli.thegreenplace.net)",
+      "WebFetch(domain:gist.github.com)",
+      "Bash(go mod:*)",
+      "Bash(go env:*)",
+      "Bash(GOPROXY=direct go mod tidy)",
+      "Bash(grep \"zip$\")"
+    ],
+    "additionalDirectories": [
+      "c:\\Users\\ShShu\\Desktop\\AI\\maket\\native\\go"
+    ]
+  }
+}
