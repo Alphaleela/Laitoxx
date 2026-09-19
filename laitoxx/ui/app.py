@@ -832,7 +832,9 @@ class ConsoleApp:
                 if Confirm.ask("[red]Clear ALL proxies?[/red]", default=False):
                     self.proxies.clear()
                     _proxies_mod.save(self.proxies)
-                    console.print("[yellow]All proxies cleared[/yellow]")
+                    self.manager.proxies = self.proxies
+                    console.print("[green]✓ All proxies cleared[/green]")
+                    return
 
     def _fetch_proxies_menu(self) -> None:
         console.print()
@@ -852,6 +854,7 @@ class ConsoleApp:
         except Exception as e:
             console.print(f"[red]✗ Fetch failed: {e}[/red]")
         _safe_ask("[dim]Press Enter to continue[/dim]", default="")
+        return
 
     def _add_proxy(self) -> None:
         console.print()
