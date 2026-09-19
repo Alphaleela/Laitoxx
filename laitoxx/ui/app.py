@@ -4,6 +4,7 @@ import sys
 import time
 import threading
 import datetime
+import urllib.request
 
 from rich.console import Console
 from rich.table import Table
@@ -36,6 +37,23 @@ from .formatters import (
 )
 
 console = Console()
+
+
+def _safe_ask(prompt_text: str, choices=None, default=None, show_choices=False) -> str:
+    """Prompt.ask wrapper that handles EOFError for non-interactive terminals."""
+    while True:
+        try:
+            if choices and default:
+                return Prompt.ask(prompt_text, choices=choices, default=default, show_choices=show_choices)
+            elif choices:
+                return Prompt.ask(prompt_text, choices=choices)
+            elif default:
+                return Prompt.ask(prompt_text, default=default)
+            else:
+                return Prompt.ask(prompt_text)
+        except EOFError:
+            console.print("[yellow]Input unavailable — using defaults[/yellow]")
+            return default if default else "1"
 
 
 class ConsoleApp:
@@ -85,13 +103,13 @@ class ConsoleApp:
         menu = Table(show_header=False, box=None, padding=(0, 3))
         menu.add_column(style="bold cyan", justify="right", width=4)
         menu.add_column()
-        menu.add_row("1", "[bold]Quick Attack[/bold]     — Launch an attack fast")
-        menu.add_row("2", "[bold]Attack Browser[/bold]   — Browse all 50+ methods")
+        menu.add_row("1", "[bold]Quick Attack[/bold]     — Launch a single attack")
+        menu.add_row("2", "[bold]Multi-Attack[/bold]    — Multiple methods on one target")
         menu.add_row("3", "[bold]Active Attacks[/bold]   — Monitor & manage running attacks")
         menu.add_row("4", "[bold]Statistics[/bold]        — Session stats & breakdown")
         menu.add_row("5", "[bold]Logs[/bold]             — View event log")
         menu.add_row("6", "[bold]Settings[/bold]         — Configure defaults & network")
-        menu.add_row("7", "[bold]Proxies[/bold]          — Manage proxy list")
+        menu.add_row("7", "[bold]Proxies[/bold]          — Manage & fetch proxy list")
         poo_count = len(all_verified())
         poo_label = f"[bold]Proof-of-Ownership[/bold]  — Verified targets: [green]{poo_count}[/green]"
         if self.unsafe:
@@ -101,12 +119,12 @@ class ConsoleApp:
         console.print(Panel(menu, title="[bold]Main Menu[/bold]",
                             border_style="bright_blue", box=box.ROUNDED))
 
-        choice = Prompt.ask("[cyan]▸[/cyan]",
+        choice = _safe_ask("[cyan]▸[/cyan]",
                             choices=["0","1","2","3","4","5","6","7","8"],
                             default="1", show_choices=False)
         {
             "1": self._quick_attack,
-            "2": self._attack_browser,
+            "2": self._multi_attack,
             "3": self._active_attacks,
             "4": self._statistics,
             "5": self._logs_view,
@@ -127,7 +145,7 @@ class ConsoleApp:
 
         result = self._ask_target()
         if result is None:
-            Prompt.ask("[dim]Press Enter[/dim]", default="")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
             return
         target, ttype = result
         port = IntPrompt.ask("[bold]Port[/bold]", default=self.settings["default_port"])
@@ -152,7 +170,7 @@ class ConsoleApp:
 
         if not available:
             console.print("[red]No available methods for this target type[/red]")
-            Prompt.ask("[dim]Press Enter[/dim]", default="")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
             return
 
         table = Table(show_header=True, box=box.SIMPLE, border_style="dim")
@@ -169,7 +187,7 @@ class ConsoleApp:
         idx = IntPrompt.ask("[bold]Method #[/bold]", default=1)
         if not 1 <= idx <= len(available):
             console.print("[red]Invalid selection[/red]")
-            Prompt.ask("[dim]Press Enter[/dim]", default="")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
             return
 
         method   = available[idx - 1]
@@ -181,11 +199,13 @@ class ConsoleApp:
         console.print()
         console.print(f"[bold]Launching:[/bold] {method} → {target}:{port}  "
                       f"threads={threads} duration={duration}s rps={rps}")
+        if self.manager._active_proxy():
+            console.print(f"[green]🔒 Anonymization ACTIVE — proxy: {self.manager._active_proxy()['type']}://{self.manager._active_proxy()['host']}:{self.manager._active_proxy()['port']}[/green]")
 
         if Confirm.ask("[yellow]Confirm?[/yellow]", default=True):
             if not self._ensure_ownership(target, method):
                 console.print("[red]Cannot launch — target ownership not verified.[/red]")
-                Prompt.ask("[dim]Press Enter[/dim]", default="")
+                _safe_ask("[dim]Press Enter[/dim]", default="")
                 return
             attack = self.manager.start_attack(method, target, port, duration, threads, rps)
             if attack:
@@ -196,10 +216,104 @@ class ConsoleApp:
                 console.print("[bold red]✗ Failed to start attack[/bold red]")
 
         console.print()
-        Prompt.ask("[dim]Press Enter to continue[/dim]", default="")
+        _safe_ask("[dim]Press Enter to continue[/dim]", default="")
 
     # ══════════════════════════════════════════════════════════════════════
-    #  2. Attack Browser
+    #  2. Multi-Attack (multiple methods on one target)
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _multi_attack(self) -> None:
+        console.clear()
+        console.print(Rule("[bold cyan]Multi-Attack[/bold cyan]"))
+        console.print()
+        console.print("[dim]Select multiple methods — all will hit the same target simultaneously.[/dim]")
+        console.print()
+
+        result = self._ask_target()
+        if result is None:
+            _safe_ask("[dim]Press Enter[/dim]", default="")
+            return
+        target, ttype = result
+        port = IntPrompt.ask("[bold]Port[/bold]", default=self.settings["default_port"])
+
+        all_methods = [
+            ("HTTP GET Flood",      True),
+            ("HTTP POST Flood",     True),
+            ("TCP SYN Flood",       False),
+            ("UDP Flood",           False),
+            ("ICMP Flood",          False),
+            ("Cloudflare Bypass",   True),
+            ("DDoS-Guard Bypass",   True),
+            ("CPS Flood",           False),
+            ("STRESS Attack",       True),
+            ("HTTP/2 Stream Flood", True),
+            ("WebSocket Flood",     True),
+            ("KILLER Attack",       True),
+            ("Slowloris",           True),
+            ("HTTP/2 Rapid Reset",  True),
+        ]
+        available = [name for name, needs_domain in all_methods
+                     if not (needs_domain and ttype == "ip")]
+
+        if not available:
+            console.print("[red]No available methods for this target type[/red]")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
+            return
+
+        table = Table(show_header=True, box=box.SIMPLE, border_style="dim")
+        table.add_column("#", style="cyan", width=4)
+        table.add_column("Method", style="bold")
+        table.add_column("Code", style="dim")
+        for i, m in enumerate(available, 1):
+            table.add_row(str(i), m, ATTACK_NAME_MAP.get(m, "?"))
+        console.print(table)
+        console.print()
+        console.print("[dim]Enter method numbers separated by comma (e.g. 1,3,5)[/dim]")
+        sel = _safe_ask("[bold]Methods#[/bold]", default="1")
+        try:
+            indices = [int(x.strip()) - 1 for x in sel.split(",")]
+            methods = [available[i] for i in indices if 0 <= i < len(available)]
+        except (ValueError, IndexError):
+            console.print("[red]Invalid selection[/red]")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
+            return
+
+        if not methods:
+            console.print("[red]No methods selected[/red]")
+            return
+
+        s = self.settings
+        duration = clamp(IntPrompt.ask("[bold]Duration[/bold] (sec)", default=s["default_duration"]), 1, s["max_duration"])
+        threads  = clamp(IntPrompt.ask("[bold]Threads per method[/bold]", default=s["default_threads"]), 1, s["max_threads"])
+        rps      = clamp(IntPrompt.ask("[bold]RPS per method[/bold]", default=s["default_rps"]), 1, s["max_rps"])
+
+        proxy_info = self.manager._active_proxy()
+        if proxy_info:
+            console.print(f"\n[green]🔒 Anonymization ACTIVE — {proxy_info['type']}://{proxy_info['host']}:{proxy_info['port']}[/green]")
+        else:
+            console.print(f"\n[yellow]⚠ No proxy configured — attacks will come from your IP[/yellow]")
+
+        console.print(f"\n[bold]Launching {len(methods)} methods → {target}:{port}[/bold]")
+        console.print(f"threads={threads} duration={duration}s rps={rps} each")
+
+        if Confirm.ask("[yellow]Confirm & Launch all?[/yellow]", default=True):
+            if not self._ensure_ownership(target, methods[0]):
+                console.print("[red]Cannot launch — target ownership not verified.[/red]")
+                return
+            started = 0
+            for method in methods:
+                attack = self.manager.start_attack(method, target, port, duration, threads, rps)
+                if attack:
+                    console.print(f"[green]✓ {method} started (#{attack.id})[/green]")
+                    started += 1
+                else:
+                    console.print(f"[red]✗ {method} failed[/red]")
+            console.print(f"\n[bold green]{started}/{len(methods)} attacks launched[/bold green]")
+            if self.settings["auto_monitor"]:
+                _safe_ask("[dim]Press Enter to return to menu[/dim]", default="")
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  3. Attack Browser
     # ══════════════════════════════════════════════════════════════════════
 
     def _attack_browser(self) -> None:
@@ -218,7 +332,7 @@ class ConsoleApp:
             table.add_row("0", "[dim]Back[/dim]", "")
             console.print(table)
 
-            choice = Prompt.ask("[cyan]▸ Category #[/cyan]", default="0")
+            choice = _safe_ask("[cyan]▸ Category #[/cyan]", default="0")
             if choice == "0":
                 return
             try:
@@ -255,7 +369,7 @@ class ConsoleApp:
         if cat_name in ("L2 Data Link", "L3 Network") and sys.platform == "win32":
             console.print("[yellow]⚠ L2/L3 attacks use raw sockets — Linux only[/yellow]")
 
-        choice = Prompt.ask("[cyan]▸ Select attack # to launch (0=back)[/cyan]", default="0")
+        choice = _safe_ask("[cyan]▸ Select attack # to launch (0=back)[/cyan]", default="0")
         if choice == "0":
             return
         try:
@@ -280,7 +394,7 @@ class ConsoleApp:
 
         result = self._ask_target()
         if result is None:
-            Prompt.ask("[dim]Press Enter[/dim]", default="")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
             return
         target, ttype = result
 
@@ -289,7 +403,7 @@ class ConsoleApp:
                 f"[bold red]✗ {attack_name} is an L7 attack and requires a domain, not an IP.[/bold red]\n"
                 "[dim]L7 attacks work at the application layer (HTTP/HTTPS).[/dim]"
             )
-            Prompt.ask("[dim]Press Enter[/dim]", default="")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
             return
 
         s        = self.settings
@@ -301,7 +415,7 @@ class ConsoleApp:
         if Confirm.ask(f"[yellow]Launch {attack_name} → {target}:{port}?[/yellow]", default=True):
             if not self._ensure_ownership(target, attack_name):
                 console.print("[red]Cannot launch — target ownership not verified.[/red]")
-                Prompt.ask("[dim]Press Enter[/dim]", default="")
+                _safe_ask("[dim]Press Enter[/dim]", default="")
                 return
             attack = self.manager.start_attack(attack_name, target, port, duration, threads, rps)
             if attack:
@@ -310,7 +424,7 @@ class ConsoleApp:
                     self._monitor_single(attack)
             else:
                 console.print("[bold red]✗ Failed[/bold red]")
-                Prompt.ask("[dim]Press Enter[/dim]", default="")
+                _safe_ask("[dim]Press Enter[/dim]", default="")
 
     # ══════════════════════════════════════════════════════════════════════
     #  3. Active Attacks
@@ -324,7 +438,7 @@ class ConsoleApp:
         attacks = self.manager.get_all()
         if not attacks:
             console.print("[dim]No attacks in session[/dim]")
-            Prompt.ask("[dim]Press Enter[/dim]", default="")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
             return
 
         self._print_attacks_table(attacks)
@@ -340,7 +454,7 @@ class ConsoleApp:
         opts.add_row("0", "[dim]Back[/dim]")
         console.print(opts)
 
-        choice = Prompt.ask("[cyan]▸[/cyan]", default="0").upper()
+        choice = _safe_ask("[cyan]▸[/cyan]", default="0").upper()
 
         if choice == "M":
             self._monitor_all()
@@ -356,7 +470,7 @@ class ConsoleApp:
             removed = self.manager.remove_finished()
             console.print(f"[dim]Removed {removed} entries[/dim]")
 
-        Prompt.ask("[dim]Press Enter[/dim]", default="")
+        _safe_ask("[dim]Press Enter[/dim]", default="")
 
     def _print_attacks_table(self, attacks: list[AttackInstance]) -> None:
         table = Table(show_header=True, box=box.ROUNDED, border_style="blue", expand=True)
@@ -508,7 +622,7 @@ class ConsoleApp:
             console.print(breakdown)
 
         console.print()
-        Prompt.ask("[dim]Press Enter[/dim]", default="")
+        _safe_ask("[dim]Press Enter[/dim]", default="")
 
     # ══════════════════════════════════════════════════════════════════════
     #  5. Logs
@@ -519,7 +633,7 @@ class ConsoleApp:
         console.print(Rule("[bold cyan]Event Log[/bold cyan]"))
         console.print()
 
-        filter_level = Prompt.ask(
+        filter_level = _safe_ask(
             "[bold]Filter level[/bold]",
             choices=["ALL", "DEBUG", "INFO", "WARNING", "ERROR"],
             default=self.settings["log_level"],
@@ -544,7 +658,7 @@ class ConsoleApp:
                 console.print(f"[dim]Showing last 50 of {len(logs)} entries[/dim]")
 
         console.print()
-        Prompt.ask("[dim]Press Enter[/dim]", default="")
+        _safe_ask("[dim]Press Enter[/dim]", default="")
 
     # ══════════════════════════════════════════════════════════════════════
     #  6. Settings
@@ -597,7 +711,7 @@ class ConsoleApp:
             opts.add_row("0",    "[dim]Back (auto-saves)[/dim]")
             console.print(opts)
 
-            choice = Prompt.ask("[cyan]▸[/cyan]", default="0").upper()
+            choice = _safe_ask("[cyan]▸[/cyan]", default="0").upper()
 
             if choice == "0":
                 _settings_mod.save(self.settings)
@@ -625,14 +739,14 @@ class ConsoleApp:
             5:  lambda: s.update(max_threads      = clamp(IntPrompt.ask("Max threads",          default=s["max_threads"]),      1, 100000)),
             6:  lambda: s.update(max_duration     = clamp(IntPrompt.ask("Max duration (s)",     default=s["max_duration"]),     1, 86400)),
             7:  lambda: s.update(max_rps          = clamp(IntPrompt.ask("Max RPS",              default=s["max_rps"]),          1, 1000000)),
-            8:  lambda: s.update(log_level        = Prompt.ask("Log level", choices=["ALL","DEBUG","INFO","WARNING","ERROR"], default=s["log_level"])),
+            8:  lambda: s.update(log_level        = _safe_ask("Log level", choices=["ALL","DEBUG","INFO","WARNING","ERROR"], default=s["log_level"])),
             9:  lambda: s.update(auto_monitor     = Confirm.ask("Auto-monitor?",     default=s["auto_monitor"])),
             10: lambda: s.update(ssl_verify       = Confirm.ask("SSL verification?", default=s["ssl_verify"])),
             11: lambda: s.update(connect_timeout  = clamp(IntPrompt.ask("Connect timeout (s)", default=s["connect_timeout"]), 1, 120)),
             12: lambda: s.update(read_timeout     = clamp(IntPrompt.ask("Read timeout (s)",    default=s["read_timeout"]),    1, 300)),
             13: lambda: s.update(max_retries      = clamp(IntPrompt.ask("Max retries",         default=s["max_retries"]),     0, 20)),
-            14: lambda: s.update(headers_dir      = Prompt.ask("Headers dir (empty=default)",   default=s["headers_dir"]).strip()),
-            15: lambda: s.update(ip_ranges_dir    = Prompt.ask("IP ranges dir (empty=default)", default=s["ip_ranges_dir"]).strip()),
+            14: lambda: s.update(headers_dir      = _safe_ask("Headers dir (empty=default)",   default=s["headers_dir"]).strip()),
+            15: lambda: s.update(ip_ranges_dir    = _safe_ask("IP ranges dir (empty=default)", default=s["ip_ranges_dir"]).strip()),
         }
         action = _actions.get(num)
         if action is None:
@@ -689,6 +803,7 @@ class ConsoleApp:
             opts = Table(show_header=False, box=None, padding=(0, 2))
             opts.add_column(style="cyan bold", width=4)
             opts.add_column()
+            opts.add_row("F", "🔴 Fetch fresh proxies")
             opts.add_row("A", "Add proxy")
             opts.add_row("I", "Import from text")
             opts.add_row("E", "Edit proxy by #")
@@ -699,12 +814,14 @@ class ConsoleApp:
             opts.add_row("0", "[dim]Back (auto-saves)[/dim]")
             console.print(opts)
 
-            choice = Prompt.ask("[cyan]▸[/cyan]", default="0").upper()
+            choice = _safe_ask("[cyan]▸[/cyan]", default="0").upper()
 
             if choice == "0":
                 _proxies_mod.save(self.proxies)
                 self.manager.proxies = self.proxies
                 return
+            elif choice == "F":
+                self._fetch_proxies_menu()
             elif choice == "A":  self._add_proxy()
             elif choice == "I":  self._import_proxies()
             elif choice == "E":  self._edit_proxy()
@@ -717,17 +834,35 @@ class ConsoleApp:
                     _proxies_mod.save(self.proxies)
                     console.print("[yellow]All proxies cleared[/yellow]")
 
+    def _fetch_proxies_menu(self) -> None:
+        console.print()
+        console.print("[bold]Fetching fresh proxies from GitHub...[/bold]")
+        try:
+            result = _proxies_mod.fetch_and_verify()
+            total = result.get("total", 0)
+            console.print(f"[green]✓ Fetched {total} total proxies[/green]")
+            for src, cnt in result.items():
+                if src != "total" and src != "verified":
+                    console.print(f"  [dim]{src}: {cnt}[/dim]")
+            if "verified" in result:
+                console.print(f"  [dim]Verified sample: {result['verified']}[/dim]")
+            self.proxies = _proxies_mod.load()
+            self.manager.proxies = self.proxies
+            console.print("[green]🔒 Proxies loaded — anonymization ready[/green]")
+        except Exception as e:
+            console.print(f"[red]✗ Fetch failed: {e}[/red]")
+        _safe_ask("[dim]Press Enter to continue[/dim]", default="")
+
     def _add_proxy(self) -> None:
         console.print()
-        ptype    = Prompt.ask("[bold]Type[/bold]",
-                              choices=["http","https","socks4","socks5"], default="http")
-        host     = Prompt.ask("[bold]Host[/bold]").strip()
+        ptype    = _safe_ask("[bold]Type[/bold]", choices=["http","https","socks4","socks5"], default="http")
+        host     = _safe_ask("[bold]Host[/bold]").strip()
         if not host:
             console.print("[red]Host cannot be empty[/red]")
             return
         port     = clamp(IntPrompt.ask("[bold]Port[/bold]", default=8080), 1, 65535)
-        username = Prompt.ask("[bold]Username[/bold] (empty=none)", default="")
-        password = Prompt.ask("[bold]Password[/bold]", default="") if username else ""
+        username = _safe_ask("[bold]Username[/bold] (empty=none)", default="")
+        password = _safe_ask("[bold]Password[/bold]", default="") if username else ""
         self.proxies.append({"type": ptype, "host": host, "port": port,
                               "username": username, "password": password, "enabled": True})
         _proxies_mod.save(self.proxies)
@@ -740,7 +875,7 @@ class ConsoleApp:
         console.print("[dim]Enter one per line. Empty line to finish.[/dim]\n")
         added = 0
         while True:
-            line  = Prompt.ask("[dim]proxy[/dim]", default="").strip()
+            line  = _safe_ask("[dim]proxy[/dim]", default="").strip()
             if not line:
                 break
             proxy = _proxies_mod.parse_line(line)
@@ -764,13 +899,13 @@ class ConsoleApp:
             return
         p = self.proxies[idx]
         console.print(f"[dim]Editing: {p['type']}://{p['host']}:{p['port']}[/dim]\n")
-        p["type"]     = Prompt.ask("Type", choices=["http","https","socks4","socks5"], default=p["type"])
-        host          = Prompt.ask("Host", default=p["host"]).strip()
+        p["type"]     = _safe_ask("Type", choices=["http","https","socks4","socks5"], default=p["type"])
+        host          = _safe_ask("Host", default=p["host"]).strip()
         if host:
             p["host"] = host
         p["port"]     = clamp(IntPrompt.ask("Port", default=p["port"]), 1, 65535)
-        p["username"] = Prompt.ask("Username (empty=none)", default=p.get("username", ""))
-        p["password"] = (Prompt.ask("Password", default=p.get("password", ""))
+        p["username"] = _safe_ask("Username (empty=none)", default=p.get("username", ""))
+        p["password"] = (_safe_ask("Password", default=p.get("password", ""))
                          if p["username"] else "")
         _proxies_mod.save(self.proxies)
         console.print("[green]✓ Updated[/green]")
@@ -814,7 +949,7 @@ class ConsoleApp:
                 lines.append(f"{p['host']}:{p['port']}")
         console.print(Panel("\n".join(lines), title="[bold]Export[/bold]",
                             border_style="green", expand=False))
-        path = Prompt.ask("[dim]Save to file? (path or empty to skip)[/dim]", default="").strip()
+        path = _safe_ask("[dim]Save to file? (path or empty to skip)[/dim]", default="").strip()
         if path:
             try:
                 with open(path, "w", encoding="utf-8") as f:
@@ -879,7 +1014,7 @@ class ConsoleApp:
             opts.add_row("0", "[dim]Back[/dim]")
             console.print(opts)
 
-            choice = Prompt.ask("[cyan]▸[/cyan]", default="0").upper()
+            choice = _safe_ask("[cyan]▸[/cyan]", default="0").upper()
             if choice == "0":
                 return
             elif choice == "D":
@@ -887,11 +1022,11 @@ class ConsoleApp:
             elif choice == "R":
                 self._poo_wizard_reverse()
             elif choice == "X":
-                target = Prompt.ask("[bold]Target to revoke[/bold]").strip()
+                target = _safe_ask("[bold]Target to revoke[/bold]").strip()
                 if target:
                     revoke(target)
                     console.print(f"[yellow]Revoked: {target}[/yellow]")
-            Prompt.ask("[dim]Press Enter[/dim]", default="")
+            _safe_ask("[dim]Press Enter[/dim]", default="")
 
     def _poo_wizard_dns(self) -> None:
         """Interactive DNS TXT verification flow."""
@@ -907,7 +1042,7 @@ class ConsoleApp:
             ))
             return
 
-        domain = Prompt.ask("[bold]Domain to verify[/bold]").strip().lower()
+        domain = _safe_ask("[bold]Domain to verify[/bold]").strip().lower()
         if not domain:
             return
 
@@ -932,7 +1067,7 @@ class ConsoleApp:
         console.print("or type [bold]skip[/bold] to cancel.\n")
 
         for attempt in range(1, 11):
-            answer = Prompt.ask(f"[cyan]Check attempt {attempt}/10[/cyan]",
+            answer = _safe_ask(f"[cyan]Check attempt {attempt}/10[/cyan]",
                                 default="check").strip().lower()
             if answer == "skip":
                 console.print("[dim]Cancelled.[/dim]")
@@ -957,7 +1092,7 @@ class ConsoleApp:
             "[dim]If it can't (game server, DB), use --unsafe instead.[/dim]\n"
         )
 
-        ip = Prompt.ask("[bold]Target IP to verify[/bold]").strip()
+        ip = _safe_ask("[bold]Target IP to verify[/bold]").strip()
         if not ip:
             return
 
@@ -1025,7 +1160,7 @@ class ConsoleApp:
             border_style="yellow", expand=False,
         ))
 
-        choice = Prompt.ask(
+        choice = _safe_ask(
             "[yellow]Verify now[/yellow]",
             choices=["yes", "no", "unsafe"],
             default="yes",
@@ -1051,7 +1186,7 @@ class ConsoleApp:
     def _ask_target(self) -> tuple[str, str] | None:
         """Prompt for a target and validate it.  Returns ``(target, type)`` or ``None``."""
         from ..core.validation import validate_target
-        target = Prompt.ask("[bold]Target[/bold] (IP or domain)").strip()
+        target = _safe_ask("[bold]Target[/bold] (IP or domain)").strip()
         if not target:
             console.print("[red]Target cannot be empty[/red]")
             return None

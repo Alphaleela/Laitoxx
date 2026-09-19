@@ -2,10 +2,17 @@
 
 import json
 import re
+import urllib.request
+import subprocess
 from pathlib import Path
 
 _CONFIG_DIR  = Path(__file__).resolve().parents[2] / ".config"
 PROXIES_FILE = _CONFIG_DIR / "proxies.json"
+
+PROXY_SOURCES = [
+    {"name": "hproxy-com", "url": "https://raw.githubusercontent.com/hproxy-com/free-proxy-list/main/all.txt", "format": "ip:port"},
+    {"name": "proxyscrape", "url": "https://cdn.jsdelivr.net/gh/proxyscrape/free-proxy-list@main/proxies/all/data.txt", "format": "ip:port"},
+]
 
 DEFAULT_PROXY: dict = {
     "type":     "http",   # http | https | socks4 | socks5
@@ -97,3 +104,62 @@ def parse_line(line: str) -> dict | None:
         "password": password,
         "enabled":  True,
     }
+
+
+def fetch_proxies(verify_count: int = 5) -> dict:
+    """Download fresh proxy lists from GitHub sources.
+
+    Returns a dict with counts per source and total.
+    """
+    results = {}
+    all_proxies = load()
+    existing_keys = {(p["host"], p["port"]) for p in all_proxies}
+
+    for source in PROXY_SOURCES:
+        name = source["name"]
+        count = 0
+        try:
+            req = urllib.request.Request(source["url"], headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                lines = resp.read().decode("utf-8").strip().splitlines()
+
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                parsed = parse_line(line)
+                if parsed and (parsed["host"], parsed["port"]) not in existing_keys:
+                    parsed["type"] = "socks5" if "socks" in line.lower() else parsed["type"]
+                    all_proxies.append(parsed)
+                    existing_keys.add((parsed["host"], parsed["port"]))
+                    count += 1
+
+            results[name] = count
+        except Exception as e:
+            results[name] = f"error: {e}"
+
+    save(all_proxies)
+    results["total"] = len(all_proxies)
+    return results
+
+
+def fetch_and_verify(verify_count: int = 5) -> dict:
+    """Fetch proxies and verify a sample are working."""
+    fetched = fetch_proxies()
+    proxies = load()
+    verified = 0
+
+    for proxy in proxies[:verify_count]:
+        try:
+            import socket
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(3)
+            sock.connect((proxy["host"], proxy["port"]))
+            sock.close()
+            verified += 1
+        except Exception:
+            proxy["enabled"] = False
+
+    save(proxies)
+    fetched["verified"] = verified
+    return fetched
