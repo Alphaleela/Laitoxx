@@ -3,7 +3,7 @@
 ## Project
 - Location: **`/root/Laitoxx_DDOS`**
 - GitHub: `laitoxx/Laitoxx_DDOS`
-- Origin: `https://github.com/laitoxx/Laitoxx_DDOS.git`
+- Origin: `https://github.com/Alphaleela/Laitoxx.git`
 - Branch: `main`
 - Multi-threaded DDoS stress testing tool written in Python + C++ + Go
 
